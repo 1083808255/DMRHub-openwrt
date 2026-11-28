@@ -33,6 +33,22 @@ describe('upstream config', () => {
     expect(network.id).toBe(1234567);
     const rewrite = (payload.rewrites as Record<string, unknown>[])[0] as Record<string, unknown>;
     expect(rewrite['upstream-tg']).toBe(3100);
+    expect(rewrite.direction).toBe('both');
+  });
+
+  it('keeps the direction of a rewrite and defaults it to both', () => {
+    const rows = upstreamOf({
+      rewrites: [
+        { network: 'BM', 'local-tg': 91, 'upstream-tg': 91, direction: 'out' },
+        { network: 'BM', 'local-tg': 92, 'upstream-tg': 92, direction: 'in' },
+        { network: 'BM', 'local-tg': 93, 'upstream-tg': 93 },
+      ],
+    });
+    expect(rows.rewrites.map((r) => r.direction)).toEqual(['out', 'in', 'both']);
+    expect(emptyUpstreamRewrite().direction).toBe('both');
+
+    const payload = upstreamPayload(rows) as Record<string, unknown>;
+    expect((payload.rewrites as Record<string, unknown>[]).map((r) => r.direction)).toEqual(['out', 'in', 'both']);
   });
 
   it('refuses more than five networks', () => {
@@ -135,7 +151,7 @@ describe('upstream config', () => {
     rows.networks[0]!.rxFrequency = '';
     rows.networks[0]!.colorCode = '';
     rows.networks[0]!.slots = '';
-    rows.rewrites.push({ network: 'BM', localTg: 91, upstreamTg: 3100 });
+    rows.rewrites.push({ network: 'BM', localTg: 91, upstreamTg: 3100, direction: 'both' });
     rows.rewrites[0]!.localTg = '';
 
     const again = upstreamOf(rows);

@@ -293,7 +293,7 @@
       </CardHeader>
       <CardContent>
         <p class="mb-3 text-sm text-muted-foreground">
-          {{ $t('A call to the local talkgroup is sent to the upstream talkgroup, and a call from it arrives on the local one. Leave the network empty to apply the rule to every network.') }}
+          {{ $t('A call to the local talkgroup is sent to the upstream talkgroup, and a call from it arrives on the local one. The direction picks which of the two a rule carries. Leave the network empty to apply the rule to every network.') }}
         </p>
         <p v-if="value.rewrites.length === 0" class="mb-3 text-sm text-muted-foreground">
           {{ $t('No rewrite yet. Add one to carry calls between a local and an upstream talkgroup.') }}
@@ -301,7 +301,7 @@
         <div
           v-for="(r, i) in value.rewrites"
           :key="i"
-          class="mb-2 grid items-center gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,120px)_minmax(0,120px)_auto]"
+          class="mb-2 grid items-center gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,120px)_minmax(0,120px)_minmax(0,140px)_auto]"
           :data-test="`upstream-rewrite-${i}`"
         >
           <select :class="boxClass" :value="r.network" :disabled="locked" :aria-label="$t('Network of rule {n}', { n: i + 1 })" :data-test="`upstream-rewrite-network-${i}`" @change="(e: Event) => setRewrite(i, 'network', (e.target as HTMLSelectElement).value)">
@@ -310,6 +310,11 @@
           </select>
           <ShadInput :model-value="String(r.localTg)" :disabled="locked" inputmode="numeric" :placeholder="$t('Local TG')" :aria-label="$t('Local talkgroup of rule {n}', { n: i + 1 })" :data-test="`upstream-rewrite-local-${i}`" @update:model-value="(v: string | number) => setRewrite(i, 'localTg', v)" />
           <ShadInput :model-value="String(r.upstreamTg)" :disabled="locked" inputmode="numeric" :placeholder="$t('Upstream TG')" :aria-label="$t('Upstream talkgroup of rule {n}', { n: i + 1 })" :data-test="`upstream-rewrite-upstream-${i}`" @update:model-value="(v: string | number) => setRewrite(i, 'upstreamTg', v)" />
+          <select :class="boxClass" :value="r.direction" :disabled="locked" :aria-label="$t('Direction of rule {n}', { n: i + 1 })" :data-test="`upstream-rewrite-direction-${i}`" @change="(e: Event) => setRewrite(i, 'direction', (e.target as HTMLSelectElement).value)">
+            <option value="both">{{ $t('Both ways') }}</option>
+            <option value="out">{{ $t('Upstream only') }}</option>
+            <option value="in">{{ $t('Downstream only') }}</option>
+          </select>
           <ShadButton type="button" variant="outline" size="sm" :disabled="locked" :data-test="`upstream-rewrite-remove-${i}`" @click="removeRewrite(i)">
             {{ $t('Remove') }}
           </ShadButton>

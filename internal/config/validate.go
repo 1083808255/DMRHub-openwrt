@@ -226,6 +226,9 @@ var (
 	// ErrUpstreamRewriteNetwork indicates that a rewrite rule names a
 	// network that no network of the list has.
 	ErrUpstreamRewriteNetwork = errors.New("the rewrite names a network that is not in the list")
+	// ErrUpstreamRewriteDirection indicates that a rewrite rule names a
+	// direction other than both, out or in.
+	ErrUpstreamRewriteDirection = errors.New("the direction of a rewrite must be both, out or in")
 )
 
 // ValidateWithFields validates the upstream networks and the rewrite table.
@@ -269,6 +272,11 @@ func (u Upstreams) ValidateWithFields() []ValidationError {
 		}
 		if !validTalkgroup(r.LocalTG) || !validTalkgroup(r.UpstreamTG) {
 			errs = append(errs, ValidationError{Field: fieldUpstreamNetworks, Err: ErrInvalidUpstreamRewrite})
+		}
+		switch r.Direction {
+		case "", "both", "out", "in":
+		default:
+			errs = append(errs, ValidationError{Field: fieldUpstreamNetworks, Err: ErrUpstreamRewriteDirection})
 		}
 	}
 	return errs

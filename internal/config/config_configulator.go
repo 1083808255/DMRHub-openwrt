@@ -105,6 +105,7 @@ type upstreamRewriteShadow struct {
 	Network    *string `json:"network"     toml:"network"     yaml:"network"`
 	LocalTG    *uint   `json:"local-tg"    toml:"local-tg"    yaml:"local-tg"`
 	UpstreamTG *uint   `json:"upstream-tg" toml:"upstream-tg" yaml:"upstream-tg"`
+	Direction  *string `json:"direction"   toml:"direction"   yaml:"direction"`
 }
 
 type upstreamsShadow struct {
@@ -863,6 +864,8 @@ func (s *configShadow) applyTo(cfg *Config, _ string, set configulator.SetOrigin
 				for i, esh := range *s.DMR.Upstreams.Rewrites {
 					var e UpstreamRewrite
 					idx := "dmr.upstreams.rewrites[" + strconv.Itoa(i) + "]"
+					e.Direction = "both"
+					set(idx+".direction", configulator.LayerDefault, "element default")
 					if esh.Network != nil {
 						e.Network = *esh.Network
 						set(idx+".network", configulator.LayerFile, file)
@@ -874,6 +877,10 @@ func (s *configShadow) applyTo(cfg *Config, _ string, set configulator.SetOrigin
 					if esh.UpstreamTG != nil {
 						e.UpstreamTG = *esh.UpstreamTG
 						set(idx+".upstream-tg", configulator.LayerFile, file)
+					}
+					if esh.Direction != nil {
+						e.Direction = *esh.Direction
+						set(idx+".direction", configulator.LayerFile, file)
 					}
 					out[i] = e
 				}
@@ -6848,6 +6855,19 @@ func (s *upstreamRewriteShadow) decodeJSON(dec *jsontext.Decoder, path string) e
 				s.UpstreamTG = &num
 			default:
 				return configJSONError(path+".upstream-tg", v, fmt.Errorf("expected a number, got %v", v.Kind()))
+			}
+		case "direction":
+			v, err := dec.ReadToken()
+			if err != nil {
+				return err
+			}
+			switch v.Kind() {
+			case jsontext.KindNull:
+			case jsontext.KindString:
+				str := v.String()
+				s.Direction = &str
+			default:
+				return configJSONError(path+".direction", v, fmt.Errorf("expected a string, got %v", v.Kind()))
 			}
 		default:
 			if reject, _ := json.GetOption(dec.Options(), json.RejectUnknownMembers); reject {

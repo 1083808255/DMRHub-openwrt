@@ -156,7 +156,7 @@ func upstreamFingerprint(u config.Upstreams) string {
 			n.ColorCode, n.Slots, n.Options)
 	}
 	for _, r := range u.Rewrites {
-		fmt.Fprintf(&b, "%s:%d:%d|", r.Network, r.LocalTG, r.UpstreamTG)
+		fmt.Fprintf(&b, "%s:%d:%d:%s|", r.Network, r.LocalTG, r.UpstreamTG, r.Direction)
 	}
 	return b.String()
 }

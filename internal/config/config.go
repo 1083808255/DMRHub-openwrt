@@ -191,6 +191,7 @@ type UpstreamRewrite struct {
 	Network    string `json:"network" yaml:"network" name:"network" description:"Name of the upstream network this rule applies to. Empty applies to every network"`
 	LocalTG    uint   `json:"local-tg" yaml:"local-tg" name:"local-tg" description:"Talkgroup number on this hub"`
 	UpstreamTG uint   `json:"upstream-tg" yaml:"upstream-tg" name:"upstream-tg" description:"Talkgroup number on the upstream network"`
+	Direction  string `json:"direction" yaml:"direction" name:"direction" description:"Which way this rule carries calls: both, out (this hub to the upstream only) or in (the upstream to this hub only). Empty is both" default:"both"`
 }
 
 // RadioIDChecks holds the checks of DMR IDs and callsigns against the

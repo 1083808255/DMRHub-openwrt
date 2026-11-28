@@ -110,6 +110,7 @@ dmr:
     # - network: BrandMeister
     #   local-tg: 91
     #   upstream-tg: 91
+    #   direction: both            # both, out (local to upstream) or in
   # IPSC server configuration for Motorola DMR repeaters
   ipsc:
     # Enable IPSC server support

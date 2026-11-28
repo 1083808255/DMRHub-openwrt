@@ -48,7 +48,12 @@ export type UpstreamRewriteRow = {
   network: string;
   localTg: number | string;
   upstreamTg: number | string;
+  /** Which way the rule carries calls: both, out (local to upstream) or in. */
+  direction: UpstreamRewriteDirection;
 };
+
+/** The ways a rewrite rule can carry calls. */
+export type UpstreamRewriteDirection = 'both' | 'out' | 'in';
 
 /** The whole upstream gateway config while it is edited. */
 export type UpstreamValue = {
@@ -88,6 +93,7 @@ export const emptyUpstreamRewrite = (): UpstreamRewriteRow => ({
   network: '',
   localTg: '',
   upstreamTg: '',
+  direction: 'both',
 });
 
 /**
@@ -121,6 +127,10 @@ const value = (raw: Record<string, unknown>, camel: string, kebab: string, dflt:
   const { v, found } = pick(raw, camel, kebab);
   return found ? rowValue(v) : dflt;
 };
+
+/** directionOf narrows a stored direction, defaulting to both. */
+const directionOf = (v: unknown): UpstreamRewriteDirection =>
+  v === 'out' || v === 'in' ? v : 'both';
 
 export const upstreamOf = (v: unknown): UpstreamValue => {
   const src = typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : {};
@@ -159,6 +169,7 @@ export const upstreamOf = (v: unknown): UpstreamValue => {
         network: text(r.network),
         localTg: value(r, 'localTg', 'local-tg', ''),
         upstreamTg: value(r, 'upstreamTg', 'upstream-tg', ''),
+        direction: directionOf(r.direction),
       };
     }),
   };
@@ -192,6 +203,7 @@ export const upstreamPayload = (v: UpstreamValue): Record<string, unknown> => ({
     network: r.network.trim(),
     'local-tg': Number(r.localTg) || 0,
     'upstream-tg': Number(r.upstreamTg) || 0,
+    direction: r.direction,
   })),
 });
 

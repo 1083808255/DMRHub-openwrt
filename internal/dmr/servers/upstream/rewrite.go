@@ -44,6 +44,25 @@ type rewriteTable struct {
 	private bool
 }
 
+// rewriteDirection is the way a rule carries calls: out sends local traffic
+// to the upstream, in brings upstream traffic to the local talkgroup, and
+// both, which is what an empty or unknown direction means, does either.
+type rewriteDirection struct {
+	out bool
+	in  bool
+}
+
+func directionOf(r config.UpstreamRewrite) rewriteDirection {
+	switch r.Direction {
+	case "out":
+		return rewriteDirection{out: true}
+	case "in":
+		return rewriteDirection{in: true}
+	default:
+		return rewriteDirection{out: true, in: true}
+	}
+}
+
 type rewriteTarget struct {
 	network string
 	tg      uint
@@ -77,12 +96,20 @@ func buildRewriteTable(cfg *config.Upstreams, active map[string]struct{}) *rewri
 				continue
 			}
 		}
-		t.localTGs[r.LocalTG] = struct{}{}
-		t.outbound[r.LocalTG] = append(t.outbound[r.LocalTG], rewriteTarget{network: r.Network, tg: r.UpstreamTG})
-		if r.Network == "" {
-			t.inboundAny[r.UpstreamTG] = r.LocalTG
-		} else {
-			t.inbound[inboundKey{network: r.Network, tg: r.UpstreamTG}] = r.LocalTG
+		dir := directionOf(r)
+		// A rule that only carries traffic down from the upstream needs no
+		// subscription: the local talkgroup is only watched to catch calls
+		// that go out.
+		if dir.out {
+			t.localTGs[r.LocalTG] = struct{}{}
+			t.outbound[r.LocalTG] = append(t.outbound[r.LocalTG], rewriteTarget{network: r.Network, tg: r.UpstreamTG})
+		}
+		if dir.in {
+			if r.Network == "" {
+				t.inboundAny[r.UpstreamTG] = r.LocalTG
+			} else {
+				t.inbound[inboundKey{network: r.Network, tg: r.UpstreamTG}] = r.LocalTG
+			}
 		}
 	}
 	return t

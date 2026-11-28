@@ -100,6 +100,49 @@ func TestBuildRewriteTableNil(t *testing.T) {
 	assert.False(t, table.private, "no network takes private calls")
 }
 
+// TestBuildRewriteTableDirection checks that a rule only carries calls the
+// way its direction says, and that an empty direction still means both.
+func TestBuildRewriteTableDirection(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Upstreams{
+		Enabled: true,
+		Rewrites: []config.UpstreamRewrite{
+			{Network: "BM", LocalTG: 91, UpstreamTG: 91, Direction: "out"},
+			{Network: "BM", LocalTG: 310, UpstreamTG: 3101, Direction: "in"},
+			{Network: "BM", LocalTG: 320, UpstreamTG: 3201},
+			{Network: "", LocalTG: 330, UpstreamTG: 3301, Direction: "in"},
+			{Network: "", LocalTG: 340, UpstreamTG: 3401, Direction: "out"},
+		},
+	}
+	table := buildRewriteTable(cfg, map[string]struct{}{"BM": {}})
+
+	assert.Equal(t, []rewriteTarget{{network: "BM", tg: 91}}, table.outboundTargets(91), "out goes up")
+	_, ok := table.inboundLocal("BM", 91)
+	assert.False(t, ok, "out does not come down")
+
+	assert.Empty(t, table.outboundTargets(310), "in does not go up")
+	tg, ok := table.inboundLocal("BM", 3101)
+	require.True(t, ok, "in comes down")
+	assert.Equal(t, uint(310), tg)
+
+	assert.Equal(t, []rewriteTarget{{network: "BM", tg: 3201}}, table.outboundTargets(320), "an empty direction is both")
+	tg, ok = table.inboundLocal("BM", 3201)
+	require.True(t, ok)
+	assert.Equal(t, uint(320), tg)
+
+	assert.Empty(t, table.outboundTargets(330), "in with no network does not go up")
+	tg, ok = table.inboundLocal("DMRPlus", 3301)
+	require.True(t, ok, "in with no network comes down from any network")
+	assert.Equal(t, uint(330), tg)
+
+	assert.Equal(t, []rewriteTarget{{network: "", tg: 3401}}, table.outboundTargets(340))
+	_, ok = table.inboundLocal("BM", 3401)
+	assert.False(t, ok, "out with no network does not come down")
+
+	assert.ElementsMatch(t, []uint{91, 320, 340}, table.subscribedLocal(),
+		"a rule that only comes down needs no subscription")
+}
+
 // TestPrivateCallsFollowTheEnabledNetworks checks that a private call goes
 // to the networks that are on, even when no rewrite rule exists: a private
 // call names a radio, not a talkgroup.

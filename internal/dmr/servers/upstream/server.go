@@ -176,6 +176,7 @@ type RewriteStatus struct {
 	Network    string `json:"network"`
 	LocalTG    uint   `json:"localTg"`
 	UpstreamTG uint   `json:"upstreamTg"`
+	Direction  string `json:"direction"`
 }
 
 // Status is the state of the upstream gateway, as the API reports it.
@@ -867,7 +868,7 @@ func (s *Server) Status() Status {
 	st := Status{Enabled: s.cfg != nil && s.cfg.Enabled, Running: len(s.hubHandles) > 0}
 	if s.cfg != nil {
 		for _, r := range s.cfg.Rewrites {
-			st.Rewrites = append(st.Rewrites, RewriteStatus{Network: r.Network, LocalTG: r.LocalTG, UpstreamTG: r.UpstreamTG})
+			st.Rewrites = append(st.Rewrites, RewriteStatus{Network: r.Network, LocalTG: r.LocalTG, UpstreamTG: r.UpstreamTG, Direction: r.Direction})
 		}
 	}
 	names := make([]string, 0, len(s.uplinks))
