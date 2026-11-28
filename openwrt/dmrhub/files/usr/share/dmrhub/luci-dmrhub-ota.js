@@ -151,16 +151,46 @@ function dmrhubOtaConfirm(title, children) {
 	});
 }
 
+/* dmrhubOtaBytes - a size a person can read at a glance. */
+function dmrhubOtaBytes(n) {
+	n = Number(n) || 0;
+	if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+	if (n >= 1024) return Math.round(n / 1024) + ' KB';
+	return n + ' B';
+}
+
 /* dmrhubOtaPoll - follow a background job until it finishes, updating a
- * notification with the last log line. Firmware flashes reboot the box, so a
- * lost connection during polling is treated as success. */
+ * notification with the last log line and, while the image downloads, a
+ * progress bar. Firmware flashes reboot the box, so a lost connection during
+ * polling is treated as success. */
 function dmrhubOtaPoll(kind) {
-	/* addNotification wraps the node it is given in its own container, so keep a
-	 * reference to this paragraph: writing to the container's .data would be a
+	/* addNotification wraps the node it is given in its own container, so keep
+	 * references to the parts: writing to the container's .data would be a
 	 * silent no-op and the progress line would never change. */
 	var line = E('p', {}, '正在启动更新…');
-	ui.addNotification(null, line);
+	var bar = E('div', {
+		'style': 'display:none;height:.6em;border-radius:.3em;background:rgba(127,127,127,.3);overflow:hidden'
+	}, [
+		E('div', {
+			'style': 'height:100%;width:0;background:#2b7fce;transition:width .4s'
+		})
+	]);
+	ui.addNotification(null, E('div', {}, [line, bar]));
 	var ticks = 0;
+
+	function showProgress(info) {
+		var total = Number(info.total) || 0;
+		var done = Number(info.done) || 0;
+		if (info.stage !== 'download' || total <= 0) {
+			bar.style.display = 'none';
+			return;
+		}
+		var pct = Math.max(0, Math.min(100, Math.round(done * 100 / total)));
+		bar.style.display = '';
+		bar.firstChild.style.width = pct + '%';
+		line.data = (kind === 'firmware' ? '正在下载固件：' : '正在下载应用包：') +
+			pct + '%（' + dmrhubOtaBytes(done) + ' / ' + dmrhubOtaBytes(total) + '）';
+	}
 
 	function step() {
 		return dmrhubOtaCall(['job', 'status']).then(function (res) {
@@ -180,6 +210,10 @@ function dmrhubOtaPoll(kind) {
 			var last = lines.length ? lines[lines.length - 1] : '';
 			var label = (kind === 'firmware' ? '固件' : '应用') + '更新：' + last;
 			line.data = label;
+			bar.style.display = 'none';
+			if (state === 'running' || state === 'queued') {
+				showProgress(info);
+			}
 
 			if (state === 'done') {
 				line.data = (kind === 'firmware' ? '固件' : '应用') + '更新完成，设备即将重启或服务已重启。';

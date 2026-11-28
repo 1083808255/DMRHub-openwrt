@@ -349,6 +349,10 @@ jobs:
           cd artifacts
           APP_SHA=$(sha256sum "${IPK_NAME}" | awk '{print $1}')
           FW_SHA=$(sha256sum "${FW_NAME}" | awk '{print $1}')
+          # Sizes drive the download progress bar on the LuCI page; a wrong
+          # value only misplaces the bar, it never fails an update.
+          APP_SIZE=$(stat -c %s "${IPK_NAME}")
+          FW_SIZE=$(stat -c %s "${FW_NAME}")
           # The release tag carries the run number, so the URLs in the
           # manifest point at the same release the assets are published to.
           TAG="fw-${{ steps.ver.outputs.build_tag }}-${{ github.run_number }}"
@@ -363,9 +367,11 @@ jobs:
             "target": "${OP_TARGET}",
             "app_file": "${IPK_NAME}",
             "app_sha256": "$APP_SHA",
+            "app_size": $APP_SIZE,
             "app_url": "https://github.com/1083808255/DMRHub-openwrt/releases/download/$TAG/${IPK_NAME}",
             "firmware_file": "${FW_NAME}",
             "firmware_sha256": "$FW_SHA",
+            "firmware_size": $FW_SIZE,
             "firmware_url": "https://github.com/1083808255/DMRHub-openwrt/releases/download/$TAG/${FW_NAME}",
             "release_url": "https://github.com/1083808255/DMRHub-openwrt/releases/tag/$TAG",
             "feed_url": "https://github.com/1083808255/DMRHub-openwrt/releases/latest/download",

@@ -62,6 +62,9 @@ JOB_DIR="/tmp/dmrhub-ota-job"
 JOB_STATE="$JOB_DIR/state"
 JOB_LOG="$JOB_DIR/log"
 JOB_KIND="$JOB_DIR/kind"
+# "<stage> <bytes-done> <bytes-total>" - a mirror download of the image takes
+# minutes on these links, and a log line that never changes looks like a hang.
+JOB_PROGRESS="$JOB_DIR/progress"
 
 LOCAL_VERSION="none"
 LOCAL_LABEL="none"
@@ -97,15 +100,47 @@ die() {
 	exit 1
 }
 
-# _fetch_once <url> <outfile> - one download with whatever the image provides.
+# progress_write <stage> <done> <total> - publish download progress for the
+# LuCI page. Only meaningful inside a background job, where the directory
+# exists; an interactive run just skips it.
+progress_write() {
+	[ -d "$JOB_DIR" ] || return 0
+	printf '%s %s %s\n' "$1" "${2:-0}" "${3:-0}" > "$JOB_PROGRESS" 2>/dev/null || true
+}
+
+file_size() {
+	wc -c < "$1" 2>/dev/null || echo 0
+}
+
+# _fetch_once <url> <outfile> [expected-bytes] - one download with whatever the
+# image provides. The transfer runs in the background so the bytes already on
+# disk can be sampled while it runs: neither uclient-fetch nor wget writes a
+# progress figure a script can read, and a download that sits on one log line
+# for minutes is indistinguishable from a hang.
 _fetch_once() {
+	_url="$1"
+	_out="$2"
+	_total="${3:-0}"
+	case "$_total" in '' | *[!0-9]*) _total=0 ;; esac
+	rm -f "$_out"
 	if command -v uclient-fetch >/dev/null 2>&1; then
-		uclient-fetch -q --timeout=30 -O "$2" "$1" && return 0
+		uclient-fetch -q --timeout=30 -O "$_out" "$_url" &
+	elif command -v wget >/dev/null 2>&1; then
+		wget -q -T 30 -O "$_out" "$_url" &
+	else
+		return 1
 	fi
-	if command -v wget >/dev/null 2>&1; then
-		wget -q -T 30 -O "$2" "$1" && return 0
+	_pid=$!
+	while kill -0 "$_pid" 2>/dev/null; do
+		[ "$_total" -gt 0 ] && progress_write download "$(file_size "$_out")" "$_total"
+		sleep 1
+	done
+	_rc=0
+	wait "$_pid" 2>/dev/null || _rc=$?
+	if [ "$_total" -gt 0 ]; then
+		progress_write download "$(file_size "$_out")" "$_total"
 	fi
-	return 1
+	return "$_rc"
 }
 
 # mirrors - the proxy list, from the environment, uci, or the built-in default.
@@ -124,14 +159,17 @@ mirrors() {
 # for another direct attempt that is known to fail.
 PREFERRED_MIRROR=""
 
-# fetch <url> <outfile> - download, falling back to a proxy for github.com.
+# fetch <url> <outfile> [expected-bytes] - download, falling back to a proxy
+# for github.com. The expected size comes from the manifest and only drives the
+# progress figure, so a wrong value cannot break a download.
 fetch() {
 	_url="$1"
 	_out="$2"
-	if [ -n "$PREFERRED_MIRROR" ] && _fetch_once "$PREFERRED_MIRROR/$_url" "$_out"; then
+	_total="${3:-0}"
+	if [ -n "$PREFERRED_MIRROR" ] && _fetch_once "$PREFERRED_MIRROR/$_url" "$_out" "$_total"; then
 		return 0
 	fi
-	if _fetch_once "$_url" "$_out"; then
+	if _fetch_once "$_url" "$_out" "$_total"; then
 		return 0
 	fi
 	# The Gitee copy of a large asset is best effort: the build uploads it only
@@ -141,7 +179,7 @@ fetch() {
 	https://gitee.com/"$GITEE_REPO"/releases/download/*)
 		_alt="https://github.com/$REPO/${_url#https://gitee.com/$GITEE_REPO/}"
 		log "Gitee 下载失败，改用 GitHub：$_alt"
-		if _fetch_once "$_alt" "$_out"; then
+		if _fetch_once "$_alt" "$_out" "$_total"; then
 			return 0
 		fi
 		_url="$_alt"
@@ -155,7 +193,7 @@ fetch() {
 		[ -n "$_m" ] || continue
 		[ "$_m" = "$PREFERRED_MIRROR" ] && continue
 		log "直连 GitHub 失败，改用镜像：$_m"
-		if _fetch_once "$_m/$_url" "$_out"; then
+		if _fetch_once "$_m/$_url" "$_out" "$_total"; then
 			PREFERRED_MIRROR="$_m"
 			return 0
 		fi
@@ -231,6 +269,8 @@ REMOTE_APP_URL=""
 REMOTE_FW_URL=""
 REMOTE_APP_SHA=""
 REMOTE_FW_SHA=""
+REMOTE_APP_SIZE=""
+REMOTE_FW_SIZE=""
 
 load_release() {
 	load_manifest
@@ -238,6 +278,8 @@ load_release() {
 	REMOTE_TAG="$(json '@.build_tag')"
 	REMOTE_APP_SHA="$(json '@.app_sha256')"
 	REMOTE_FW_SHA="$(json '@.firmware_sha256')"
+	REMOTE_APP_SIZE="$(json '@.app_size')"
+	REMOTE_FW_SIZE="$(json '@.firmware_size')"
 	REMOTE_APP_URL="$(resolve_url app_file app_url || true)"
 	REMOTE_FW_URL="$(resolve_url firmware_file firmware_url || true)"
 }
@@ -350,10 +392,13 @@ cmd_app() {
 	fi
 	[ -n "$REMOTE_APP_URL" ] || die "版本清单中没有应用程序包信息"
 	log "正在下载应用包：$REMOTE_APP_URL"
-	fetch "$REMOTE_APP_URL" "$APP_FILE" || die "下载失败"
+	progress_write download 0 "$REMOTE_APP_SIZE"
+	fetch "$REMOTE_APP_URL" "$APP_FILE" "$REMOTE_APP_SIZE" || die "下载失败"
+	progress_write download "$(file_size "$APP_FILE")" "$REMOTE_APP_SIZE"
 	if [ -n "$REMOTE_APP_SHA" ]; then
 		echo "$REMOTE_APP_SHA  $APP_FILE" | sha256sum -c - >/dev/null || die "SHA256 校验不通过，文件可能已损坏"
 	fi
+	progress_write verify 0 0
 	# Do not replace the binary under a running writer, and do not let
 	# restart() start the new process before the old one has left.
 	stop_dmrhub
@@ -470,10 +515,13 @@ cmd_firmware() {
 		[ "$ans" = "yes" ] || die "已取消"
 	fi
 	log "正在下载固件：$REMOTE_FW_URL"
-	fetch "$REMOTE_FW_URL" "$FW_FILE" || die "下载失败"
+	progress_write download 0 "$REMOTE_FW_SIZE"
+	fetch "$REMOTE_FW_URL" "$FW_FILE" "$REMOTE_FW_SIZE" || die "下载失败"
+	progress_write download "$(file_size "$FW_FILE")" "$REMOTE_FW_SIZE"
 	if [ -n "$REMOTE_FW_SHA" ]; then
 		echo "$REMOTE_FW_SHA  $FW_FILE" | sha256sum -c - >/dev/null || die "SHA256 校验不通过，文件可能已损坏"
 	fi
+	progress_write verify 0 0
 	log "正在刷写固件，设备即将重启"
 	cmd_flash_guard
 	# Tell the next boot that it follows a flash, so dmrhub-db-protect removes
@@ -539,6 +587,7 @@ if [ \$? -eq 0 ]; then echo done > "$JOB_STATE"; else echo failed > "$JOB_STATE"
 EOF
 	chmod 755 "$_runner"
 	: > "$JOB_LOG"
+	: > "$JOB_PROGRESS"
 	echo queued > "$JOB_STATE"
 	if command -v setsid >/dev/null 2>&1; then
 		setsid "$_runner" </dev/null >/dev/null 2>&1 &
@@ -564,11 +613,23 @@ cmd_job_status() {
 	_state="idle"
 	_kind=""
 	_log=""
+	_stage=""
+	_done=0
+	_total=0
 	[ -f "$JOB_STATE" ] && _state=$(cat "$JOB_STATE" 2>/dev/null || echo idle)
 	[ -f "$JOB_KIND" ] && _kind=$(cat "$JOB_KIND" 2>/dev/null || echo "")
 	[ -f "$JOB_LOG" ] && _log=$(tail -c 4096 "$JOB_LOG" 2>/dev/null || echo "")
-	printf '{"state":"%s","kind":"%s","log":"%s"}\n' \
-		"$(json_escape "$_state")" "$(json_escape "$_kind")" "$(json_escape "$_log")"
+	if [ -f "$JOB_PROGRESS" ]; then
+		read -r _stage _done _total < "$JOB_PROGRESS" 2>/dev/null || true
+	fi
+	# The figures go into JSON unquoted, so a truncated or garbled file must not
+	# be able to produce invalid output.
+	case "${_done:-}" in '' | *[!0-9]*) _done=0 ;; esac
+	case "${_total:-}" in '' | *[!0-9]*) _total=0 ;; esac
+	printf '{"state":"%s","kind":"%s","stage":"%s","done":%s,"total":%s,"log":"%s"}\n' \
+		"$(json_escape "$_state")" "$(json_escape "$_kind")" \
+		"$(json_escape "${_stage:-}")" "${_done:-0}" "${_total:-0}" \
+		"$(json_escape "$_log")"
 }
 
 case "${1:-check}" in
