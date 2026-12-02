@@ -212,9 +212,9 @@ dmr:
     # Days to keep text and data messages, with their raw bytes. 0 keeps them forever
     messages: 0
     # Days to keep the last heard entries of voice, data and control traffic. 0 keeps them forever
-    transmissions: 0
+    transmissions: 3
     # Days to keep the raw DMR bursts of each transmission. 0 keeps them forever
-    bursts: 0
+    bursts: 3
   # Text messages between radios
   messages:
     # Days that store and forward keeps a text for a radio that is off the air. 0 is 7

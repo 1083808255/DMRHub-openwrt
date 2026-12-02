@@ -165,7 +165,7 @@ func TestPrecedence(t *testing.T) {
 			got := l.Current().Get()
 			assert.Equal(t, "Saved", got.NetworkName, "saved over the default")
 			assert.Equal(t, 1, got.DMR.Retention.Bursts, "saved over the default")
-			assert.Zero(t, got.DMR.Retention.Transmissions, "the default without a save")
+			assert.Equal(t, 3, got.DMR.Retention.Transmissions, "the default without a save")
 			assert.Equal(t, uint32(300222), got.DMR.IPSC.NetworkID, "the file over the saved value")
 			assert.Equal(t, uint32(3333), got.DMR.OpenBridge.ServerID, "the environment over the file")
 			assert.Equal(t, 44, got.DMR.Retention.Messages, "a flag over the environment")
@@ -331,7 +331,7 @@ func TestRemovingALockBringsBackTheSavedValue(t *testing.T) {
 
 			free := boot(t, database, deployment{file: validDeployment})
 			assert.Equal(t, uint32(888888), free.Current().Get().DMR.IPSC.NetworkID, "the saved value comes back")
-			assert.Zero(t, free.Current().Get().DMR.Retention.Bursts, "the default comes back")
+			assert.Equal(t, 3, free.Current().Get().DMR.Retention.Bursts, "the default comes back")
 			assert.Equal(t, "From the locked replica", free.Current().Get().NetworkName)
 		})
 	}

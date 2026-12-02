@@ -27,14 +27,15 @@ import (
 	"github.com/USA-RedDragon/configulator/v2"
 )
 
-func TestRetentionDefaultsKeepForever(t *testing.T) {
+func TestRetentionDefaults(t *testing.T) {
 	t.Parallel()
 	cfg, err := configulator.New(config.ConfigSchema()).Default()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.DMR.Retention != (config.Retention{}) {
-		t.Errorf("Expected every retention to default to 0, got %+v", cfg.DMR.Retention)
+	want := config.Retention{Messages: 0, Transmissions: 3, Bursts: 3}
+	if cfg.DMR.Retention != want {
+		t.Errorf("Expected retention to default to %+v, got %+v", want, cfg.DMR.Retention)
 	}
 }
 

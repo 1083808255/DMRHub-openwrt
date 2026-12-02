@@ -456,9 +456,9 @@ func configApplyDefaults(cfg *Config, sep string, set configulator.SetOrigin) er
 	set("dmr.repeater-id-url", configulator.LayerDefault, "default tag")
 	cfg.DMR.Retention.Messages = 0
 	set("dmr.retention.messages", configulator.LayerDefault, "default tag")
-	cfg.DMR.Retention.Transmissions = 0
+	cfg.DMR.Retention.Transmissions = 3
 	set("dmr.retention.transmissions", configulator.LayerDefault, "default tag")
-	cfg.DMR.Retention.Bursts = 0
+	cfg.DMR.Retention.Bursts = 3
 	set("dmr.retention.bursts", configulator.LayerDefault, "default tag")
 	cfg.DMR.Messages.HoldDays = 7
 	set("dmr.messages.hold-days", configulator.LayerDefault, "default tag")
@@ -3117,8 +3117,8 @@ func configRegisterPFlags(fs *pflag.FlagSet, o *cpflag.Options) error {
 	fs.String(names[76], "https://www.radioid.net/static/rptrs.json", "URL to fetch repeater information for validation and display purposes. Expected JSON format is the same as RadioID.net.")
 	fs.String(names[77], "", "Host name or IP address that hotspots and repeaters connect to, as the enroll page shows it, such as dmr.example.org. Empty uses the host name of the canonical host of the HTTP server")
 	fs.Var(impl.NewInt(0), names[78], "Days to keep text and data messages, with their raw bytes. 0 keeps them forever")
-	fs.Var(impl.NewInt(0), names[79], "Days to keep the last heard entries of voice, data and control traffic. 0 keeps them forever")
-	fs.Var(impl.NewInt(0), names[80], "Days to keep the raw DMR bursts of each transmission. 0 keeps them forever")
+	fs.Var(impl.NewInt(3), names[79], "Days to keep the last heard entries of voice, data and control traffic. 0 keeps them forever")
+	fs.Var(impl.NewInt(3), names[80], "Days to keep the raw DMR bursts of each transmission. 0 keeps them forever")
 	fs.Var(impl.NewInt(7), names[81], "Days that store and forward keeps a text for a radio that is off the air. 0 is 7")
 	fs.Var(impl.NewInt(50), names[82], "Most texts that store and forward keeps for one user. 0 is 50")
 	fs.Var(impl.NewInt(5), names[83], "Shortest report interval, in minutes, that an owner can pick for a radio: 5, 10, 15, 30 or 60")
