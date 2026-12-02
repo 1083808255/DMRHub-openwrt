@@ -2,21 +2,20 @@
 # DMRHub SQLite safety helpers.
 #
 # The device can lose power without a clean shutdown. SQLite in WAL mode is
-# crash-consistent, but the newest commits can still be missing if it was
-# opened with synchronous(NORMAL), and a truncated file cannot repair itself.
-# This script keeps a verified single-file snapshot under /opt/dmrhub/data:
+# crash-consistent, but a truncated file cannot repair itself. This build keeps
+# no snapshot copy of the database: a copy needs as much room as the database
+# itself, and on the small data partition that left no room for the next
+# update. What remains is the check:
 #
-#   startup  - check the database, restore the snapshot if it is damaged
-#   snapshot - checkpoint a stopped database and refresh the snapshot
-#   check    - only report whether the live database passes integrity_check
+#   startup    - checkpoint the WAL and verify the database before the writer runs
+#   checkpoint - merge the WAL into the database after a normal stop
+#   check      - only report whether the live database passes integrity_check
 #
-# The snapshot lives next to the database on the data partition, which
-# sysupgrade leaves untouched and which never travels through the
-# configuration archive.
+# A damaged database is moved aside (a rename, so it costs no extra space) and
+# the service starts with a fresh one instead of staying down.
 
 DATA_DIR="${DMRHUB_DATA_DIR:-/opt/dmrhub/data}"
 DB="$DATA_DIR/DMRHub.db"
-GOOD="$DATA_DIR/DMRHub.db.good"
 SQLITE="${DMRHUB_SQLITE:-/usr/bin/sqlite3}"
 
 log() {
@@ -71,52 +70,12 @@ checkpoint_ok() {
 	[ "$last" = "ok" ]
 }
 
-snapshot() {
-	need_sqlite || return 1
-	if ! wait_writer_gone; then
-		log "DMRHub 仍在运行，拒绝生成数据库快照"
-		return 1
-	fi
-	if [ ! -f "$DB" ]; then
-		log "数据库不存在，无法生成快照"
-		return 1
-	fi
-	if ! checkpoint_ok; then
-		preserve_sidecars
-		if ! checkpoint_ok; then
-			log "数据库完整性检查失败，拒绝生成快照"
-			return 1
-		fi
-	fi
-
-	tmp="$GOOD.tmp.$$"
-	rm -f "$tmp" "$tmp-wal" "$tmp-shm"
-	if ! "$SQLITE" -bail "$DB" ".backup $tmp" >/dev/null 2>&1; then
-		rm -f "$tmp" "$tmp-wal" "$tmp-shm"
-		log "数据库备份失败"
-		return 1
-	fi
-	if ! db_ok "$tmp"; then
-		rm -f "$tmp" "$tmp-wal" "$tmp-shm"
-		log "备份数据库完整性检查失败"
-		return 1
-	fi
-	mv -f "$tmp" "$GOOD" || {
-		rm -f "$tmp" "$tmp-wal" "$tmp-shm"
-		log "无法写入数据库快照"
-		return 1
-	}
-	rm -f "$tmp-wal" "$tmp-shm"
-	sync
-	log "数据库快照已更新"
-	return 0
-}
-
 # cleanup_after_ota - drop the database copies an earlier build left behind.
-# Called only on the first boot after a firmware OTA: the marker is written by
+# Called on the first boot after a firmware OTA: the marker is written by
 # dmrhub-ota just before sysupgrade and survives the flash on the data
-# partition. Cleaning on every start would delete a copy the owner made by
-# hand, so the marker gates it.
+# partition. This build keeps no snapshot, so every copy of the database is
+# stale by definition. Cleaning on every start would delete a copy the owner
+# made by hand, so the marker gates it.
 cleanup_after_ota() {
 	marker="$DATA_DIR/.ota-pending"
 	[ -f "$marker" ] || return 0
@@ -127,32 +86,26 @@ cleanup_after_ota() {
 		rm -f "$1" 2>/dev/null || return 0
 		freed=$((freed + ${_kb:-0}))
 	}
-	# Pre-update dumps and half-written snapshots: nothing reads them once the
-	# new build is up, and they are what fills the partition until the next OTA
-	# cannot snapshot at all. The quarantined damaged databases (DMRHub.db.bad-*)
-	# are left alone: they are evidence of a restore, not a stale copy.
 	for f in "$DATA_DIR"/DMRHub-pre-*.db "$DATA_DIR"/DMRHub-pre-*.db-wal \
-		"$DATA_DIR"/DMRHub-pre-*.db-shm "$GOOD".tmp.* "$GOOD".tmp.*-wal "$GOOD".tmp.*-shm; do
+		"$DATA_DIR"/DMRHub-pre-*.db-shm "$DATA_DIR"/DMRHub.db.good \
+		"$DATA_DIR"/DMRHub.db.good.tmp.* "$DATA_DIR"/DMRHub.db.good.tmp.*-wal \
+		"$DATA_DIR"/DMRHub.db.good.tmp.*-shm "$DATA_DIR"/DMRHub.db.bad-* \
+		"$DATA_DIR"/DMRHub.db-wal.bad-* "$DATA_DIR"/DMRHub.db-shm.bad-*; do
 		remove "$f"
 	done
 	rm -f "$marker"
 	sync
 	if [ "$freed" -gt 0 ]; then
-		log "已删除升级前的旧备份，释放 ${freed} KiB"
+		log "已删除升级前的数据库副本，释放 ${freed} KiB"
 	fi
 	return 0
 }
 
-restore_from_good() {
+# quarantine_damaged - move a database that fails integrity_check out of the
+# way so the service can start. A rename inside the same filesystem costs no
+# extra space, and the first boot after the next firmware update deletes it.
+quarantine_damaged() {
 	stamp="$(date +%Y%m%d%H%M%S)-$$"
-	if [ ! -f "$GOOD" ]; then
-		log "没有可用的数据库快照"
-		return 1
-	fi
-	if ! db_ok "$GOOD"; then
-		log "数据库快照完整性检查失败"
-		return 1
-	fi
 	if [ -f "$DB" ]; then
 		mv "$DB" "$DB.bad-$stamp" || {
 			log "无法保存损坏的数据库"
@@ -160,13 +113,8 @@ restore_from_good() {
 		}
 	fi
 	preserve_sidecars
-	if ! cp "$GOOD" "$DB"; then
-		log "无法从快照恢复数据库"
-		return 1
-	fi
-	rm -f "$DB-wal" "$DB-shm"
 	sync
-	log "数据库已损坏，已从快照恢复；坏库保存为 $DB.bad-$stamp"
+	log "数据库已损坏，已将其移至 $DB.bad-$stamp，将以空数据库启动"
 	return 0
 }
 
@@ -177,32 +125,24 @@ startup() {
 		log "DMRHub 仍在运行，拒绝在写入时检查数据库"
 		return 1
 	fi
+	cleanup_after_ota
 	if [ ! -f "$DB" ]; then
-		# A fresh install has no database and no snapshot: there is nothing
-		# to check or restore, and DMRHub creates the database on first start.
-		if [ ! -f "$GOOD" ]; then
-			log "没有数据库，按全新安装继续"
-			return 0
-		fi
-		restore_from_good || return 1
+		# A fresh install has no database: there is nothing to check, and
+		# DMRHub creates the database on first start.
+		log "没有数据库，按全新安装继续"
+		return 0
 	fi
-	if db_ok "$DB"; then
-		snapshot || return 1
-		cleanup_after_ota
+	if checkpoint_ok; then
 		return 0
 	fi
 
 	log "数据库完整性检查失败，尝试清除残留 WAL/SHM 后重试"
 	preserve_sidecars
-	if db_ok "$DB"; then
-		snapshot || return 1
-		cleanup_after_ota
+	if checkpoint_ok; then
 		return 0
 	fi
 
-	restore_from_good || return 1
-	snapshot || return 1
-	cleanup_after_ota
+	quarantine_damaged || return 1
 	return 0
 }
 
@@ -210,8 +150,10 @@ case "${1:-startup}" in
 startup)
 	startup
 	;;
-snapshot)
-	snapshot
+checkpoint)
+	need_sqlite || exit 1
+	wait_writer_gone || exit 1
+	checkpoint_ok || exit 1
 	;;
 check)
 	need_sqlite || exit 1
@@ -219,7 +161,7 @@ check)
 	echo ok
 	;;
 *)
-	echo "用法：$0 {startup|snapshot|check}"
+	echo "用法：$0 {startup|checkpoint|check}"
 	exit 1
 	;;
 esac

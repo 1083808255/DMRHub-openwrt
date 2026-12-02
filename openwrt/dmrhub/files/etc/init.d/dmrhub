@@ -71,8 +71,8 @@ EOF
         "$CONF_DIR/config.yaml" 2>/dev/null || true
 
     # Check the database before procd starts the writer. A damaged file is
-    # preserved and restored from the verified snapshot; if even that fails,
-    # no instance is created and the service stays stopped.
+    # moved aside and a fresh database is created, so a broken file cannot
+    # keep the hub offline.
     if [ -x "$DB_PROTECT" ]; then
         "$DB_PROTECT" startup || {
             logger -t dmrhub "数据库保护失败，拒绝启动 DMRHub"
@@ -107,11 +107,11 @@ EOF
 }
 
 # service_stopped runs after procd has killed the instance. The writer is gone
-# now, so checkpoint the WAL and refresh the known-good snapshot. If this
-# fails, the next start will repair from the previous snapshot.
+# now, so checkpoint the WAL into the database file. If this fails, the next
+# start checks the database again and moves a damaged file aside.
 service_stopped() {
     [ -x "$DB_PROTECT" ] || return 0
-    "$DB_PROTECT" snapshot || logger -t dmrhub "数据库快照失败，下次启动将尝试恢复"
+    "$DB_PROTECT" checkpoint || logger -t dmrhub "数据库检查点失败，下次启动将重新检查"
 }
 
 # refreshOpkgFeed keeps the DMRHub feed on the mirror "option ota_mirror"
@@ -180,6 +180,6 @@ stop_service() {
 }
 
 # service_stopped (defined above, after procd_close_instance) waits for the
-# writer inside dmrhub-db-protect before it checkpoints the WAL and refreshes
-# the snapshot. A second wait here used to shadow it and matched the rc.common
-# wrapper through pidof, so the snapshot never ran: keep a single definition.
+# writer inside dmrhub-db-protect before it checkpoints the WAL. A second wait
+# here used to shadow it and matched the rc.common wrapper through pidof, so
+# the checkpoint never ran: keep a single definition.
