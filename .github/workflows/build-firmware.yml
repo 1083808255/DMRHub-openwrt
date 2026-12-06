@@ -1,15 +1,15 @@
 name: Build DMRHub x86_64 OpenWrt Firmware
 
 on:
+  # Manual only. Pushing a tag no longer starts a build: a release is
+  # published only when someone starts this workflow on purpose, so a tag
+  # pushed for any other reason cannot overwrite the OTA manifest.
   workflow_dispatch:
     inputs:
       upstream_ref:
         description: 'DMRHub upstream tag/ref to build (blank = repo HEAD)'
         required: false
         default: ''
-  push:
-    tags:
-      - 'fw-*'
 
 concurrency:
   group: dmrhub-firmware-x86

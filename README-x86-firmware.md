@@ -1,6 +1,6 @@
 # DMRHub x86_64 OpenWrt 固件（汉化版）
 
-本仓库用于自动构建预装 **DMRHub 汉化版**的 x86_64 OpenWrt 固件，并支持应用/固件 OTA 更新。
+本仓库用于构建预装 **DMRHub 汉化版**的 x86_64 OpenWrt 固件，并支持应用/固件 OTA 更新。构建只能手动启动，推标签不会触发。
 
 ## 产物
 
@@ -48,4 +48,11 @@ dmrhub-ota check
 
 ## 手动触发
 
-在 GitHub 仓库 Actions 页面运行 `Build DMRHub x86_64 OpenWrt Firmware`，可指定上游 ref。
+构建没有自动触发：推标签、推 main 都不会启动，只有手动运行才会产出固件和新的 OTA 清单。
+
+在 GitHub 仓库 Actions 页面选择 `Build DMRHub x86_64 OpenWrt Firmware`，点击 **Run workflow**，可指定上游 ref。命令行等价：
+
+```sh
+gh workflow run build-firmware.yml --repo 1083808255/DMRHub-openwrt
+gh run watch --repo 1083808255/DMRHub-openwrt
+```
