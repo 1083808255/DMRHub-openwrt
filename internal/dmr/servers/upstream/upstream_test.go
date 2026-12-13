@@ -25,7 +25,11 @@ import (
 
 	"github.com/USA-RedDragon/DMRHub/internal/config"
 	"github.com/USA-RedDragon/DMRHub/internal/db/models"
+	"github.com/USA-RedDragon/DMRHub/internal/dmr/dmrconst"
 	"github.com/USA-RedDragon/dmrgo/v2/enums"
+	"github.com/USA-RedDragon/dmrgo/v2/layer2"
+	"github.com/USA-RedDragon/dmrgo/v2/layer2/pdu"
+	"github.com/USA-RedDragon/dmrgo/v2/layer3"
 	"github.com/USA-RedDragon/dmrgo/v2/transport/dmrd"
 	dmrdsession "github.com/USA-RedDragon/dmrgo/v2/transport/dmrd/dmrdsession"
 	"github.com/stretchr/testify/assert"
@@ -185,6 +189,196 @@ func TestLoopbackGuardPrune(t *testing.T) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	assert.LessOrEqual(t, len(g.streams), guardMaxStreams, "old streams are pruned")
+}
+
+// callPackets returns the bursts of a group voice call on talkgroup tg from
+// src: the Voice LC Header, the voice bursts of superframes superframes and
+// the Terminator with LC.
+func callPackets(t *testing.T, tg, src uint, superframes int) []models.Packet {
+	t.Helper()
+	lc, err := pdu.NewVoiceLCBytes(true, uint32(tg), uint32(src), layer3.ServiceOptions{IsOpenVoiceCallMode: true, PriorityLevel: 2})
+	require.NoError(t, err)
+	vt, err := layer2.NewVoiceTransmitter(&layer2.VoiceTransmitterOptions{
+		LC:        pdu.DecodeFullLinkControlBytes(lc),
+		ColorCode: 1,
+		Source:    layer2.SyncSourceMS,
+	})
+	require.NoError(t, err)
+	pkt := func(raw layer2.RawBurst, ft dmrconst.FrameType, v uint) models.Packet {
+		return models.Packet{
+			Signature: string(dmrconst.CommandDMRD), Src: src, Dst: tg, GroupCall: true,
+			StreamID: 77, FrameType: ft, DTypeOrVSeq: v, DMRData: raw,
+		}
+	}
+	slots := make([][9]byte, layer2.VoiceSlotsPerBurst*layer2.VoiceBurstsPerSuperframe*superframes)
+	bursts, err := vt.AddSlots(slots...)
+	require.NoError(t, err)
+	require.Len(t, bursts, layer2.VoiceBurstsPerSuperframe*superframes)
+	out := make([]models.Packet, 0, len(bursts)+2)
+	out = append(out, pkt(vt.Header(), dmrconst.FrameDataSync, uint(enums.DataTypeVoiceLCHeader)))
+	for i, raw := range bursts {
+		ft := dmrconst.FrameVoice
+		if i%layer2.VoiceBurstsPerSuperframe == 0 {
+			ft = dmrconst.FrameVoiceSync
+		}
+		out = append(out, pkt(raw, ft, uint(i%layer2.VoiceBurstsPerSuperframe)))
+	}
+	return append(out, pkt(vt.Terminator(), dmrconst.FrameDataSync, uint(enums.DataTypeTerminatorWithLC)))
+}
+
+// fullLCOf returns the LC of a Voice LC Header or Terminator with LC burst.
+func fullLCOf(t *testing.T, p models.Packet) pdu.LCBytes {
+	t.Helper()
+	dt := enums.DataType(p.DTypeOrVSeq & 0xF)
+	cw, ok := layer2.RawBurst(p.DMRData).MMDVMHostPayload(dt)
+	require.True(t, ok, "data type %d: the LC does not pass its check", dt)
+	return pdu.LCBytes(cw[:9])
+}
+
+// embeddedLCOf joins the embedded fragments of the voice bursts of one
+// superframe, and returns ok false when they do not decode.
+func embeddedLCOf(t *testing.T, bursts []models.Packet) (pdu.LCBytes, bool) {
+	t.Helper()
+	var frag [4][4]byte
+	var got uint8
+	for _, p := range bursts {
+		pos := p.DTypeOrVSeq
+		if pos < 1 || pos > 4 {
+			continue
+		}
+		frag[pos-1] = layer2.RawBurst(p.DMRData).EmbeddedData()
+		got |= 1 << (pos - 1)
+	}
+	if got != 0xF {
+		return pdu.LCBytes{}, false
+	}
+	lc, res := layer2.DecodeEmbeddedLC(frag)
+	return lc, !res.Uncorrectable
+}
+
+// TestLCRewriteEgress checks that a group call that goes to an upstream names
+// the upstream talkgroup in its Voice LC Header, in its embedded fragments and
+// in its Terminator with LC, and that the ingress side names the local
+// talkgroup again.
+func TestLCRewriteEgress(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	r := newLCRewriter(func() time.Time { return now })
+	in := callPackets(t, 100, 1000001, 2)
+
+	up := make([]models.Packet, len(in))
+	for i := range in {
+		up[i] = r.rewrite(in[i], "BM", 100, 88888)
+		assert.Equal(t, uint(100), up[i].Dst, "burst %d: the DMRD header is left to the caller", i)
+	}
+
+	for _, i := range []int{0, len(in) - 1} {
+		lc := fullLCOf(t, up[i])
+		group, target, source, ok := lc.Call()
+		require.True(t, ok, "burst %d", i)
+		assert.True(t, group, "burst %d", i)
+		assert.Equal(t, uint(88888), uint(target), "burst %d names the upstream talkgroup", i)
+		assert.Equal(t, uint(1000001), uint(source), "burst %d keeps the source", i)
+	}
+
+	// Burst A of a superframe carries no fragment, and the fragments of the
+	// two superframes carry the LC with the upstream talkgroup.
+	assert.Equal(t, in[1].DMRData, up[1].DMRData, "burst A carries no LC fragment")
+	for _, s := range [][2]int{{2, 5}, {8, 11}} {
+		lc, ok := embeddedLCOf(t, up[s[0]:s[1]+1])
+		require.True(t, ok, "the fragments of the superframe decode")
+		_, target, source, ok := lc.Call()
+		require.True(t, ok)
+		assert.Equal(t, uint(88888), uint(target), "the embedded LC names the upstream talkgroup")
+		assert.Equal(t, uint(1000001), uint(source))
+	}
+
+	// The ingress side of another link names the local talkgroup again.
+	back := newLCRewriter(func() time.Time { return now })
+	down := make([]models.Packet, len(up))
+	for i := range up {
+		down[i] = back.rewrite(up[i], "BM", 88888, 100)
+	}
+	for _, i := range []int{0, len(down) - 1} {
+		lc := fullLCOf(t, down[i])
+		assert.Equal(t, uint(100), uint(mustTarget(t, lc)), "burst %d names the local talkgroup again", i)
+		assert.Equal(t, uint(1000001), uint(mustSource(t, lc)))
+	}
+	for _, s := range [][2]int{{2, 5}, {8, 11}} {
+		lc, ok := embeddedLCOf(t, down[s[0]:s[1]+1])
+		require.True(t, ok)
+		assert.Equal(t, uint(100), uint(mustTarget(t, lc)), "the embedded LC names the local talkgroup again")
+	}
+}
+
+// TestLCRewriteLearnsFromFragments checks that a stream whose Voice LC Header
+// was lost is learned from the fragments of a superframe, and that the whole
+// next superframe is rewritten.
+func TestLCRewriteLearnsFromFragments(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	r := newLCRewriter(func() time.Time { return now })
+	in := callPackets(t, 100, 1000001, 2)
+	// The bursts of the first superframe come without their header, so the
+	// rewriter cannot know the LC yet.
+	for i := 1; i <= 6; i++ {
+		assert.Equal(t, in[i], r.rewrite(in[i], "BM", 100, 88888), "burst %d comes before the LC is known", i)
+	}
+	first := in[2:6]
+	lc, ok := embeddedLCOf(t, first)
+	require.True(t, ok)
+	assert.Equal(t, uint(100), uint(mustTarget(t, lc)), "the first superframe still names the local talkgroup")
+
+	// The second superframe names the upstream talkgroup.
+	out := make([]models.Packet, 0, 6)
+	for i := 7; i <= 12; i++ {
+		out = append(out, r.rewrite(in[i], "BM", 100, 88888))
+	}
+	lc, ok = embeddedLCOf(t, out[1:5])
+	require.True(t, ok)
+	assert.Equal(t, uint(88888), uint(mustTarget(t, lc)), "the second superframe names the upstream talkgroup")
+}
+
+func mustTarget(t *testing.T, lc pdu.LCBytes) uint32 {
+	t.Helper()
+	_, target, _, ok := lc.Call()
+	require.True(t, ok)
+	return target
+}
+
+func mustSource(t *testing.T, lc pdu.LCBytes) uint32 {
+	t.Helper()
+	_, _, source, ok := lc.Call()
+	require.True(t, ok)
+	return source
+}
+
+// TestLCRewriteLeavesOtherFragments checks that a fragment that is not the one
+// of the call's LC, such as one of a talker alias, is left as it is.
+func TestLCRewriteLeavesOtherFragments(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	r := newLCRewriter(func() time.Time { return now })
+	in := callPackets(t, 100, 1000001, 1)
+	r.rewrite(in[0], "BM", 100, 88888)
+
+	p := in[3]
+	raw := layer2.RawBurst(p.DMRData)
+	raw.SetEmbeddedData([4]byte{0xAA, 0xBB, 0xCC, 0xDD})
+	p.DMRData = raw
+	assert.Equal(t, p, r.rewrite(p, "BM", 100, 88888))
+}
+
+// TestLCRewriteIgnoresAnotherCall checks that a burst of a call that is not
+// the one of the rewrite is left as it is.
+func TestLCRewriteIgnoresAnotherCall(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	r := newLCRewriter(func() time.Time { return now })
+	for _, p := range callPackets(t, 100, 1000001, 1) {
+		assert.Equal(t, p, r.rewrite(p, "BM", 101, 88888), "another talkgroup")
+		assert.Equal(t, p, r.rewrite(p, "BM", 100, 100), "the same talkgroup")
+	}
 }
 
 func TestBuildRPTCAndNewPeer(t *testing.T) {

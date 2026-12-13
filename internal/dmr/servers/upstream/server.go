@@ -92,6 +92,10 @@ type Server struct {
 	rewrites   *rewriteTable
 	uplinks    map[string]*uplink
 	guard      *loopbackGuard
+	// lc rewrites the talkgroup inside the Full Link Control of a group
+	// voice call, so that a radio that decodes the LC sees the talkgroup of
+	// the link rather than the one of this hub.
+	lc *lcRewriter
 
 	done     chan struct{}
 	wg       sync.WaitGroup
@@ -250,6 +254,7 @@ func MakeServer(cfg *config.Upstreams, h *hub.Hub, ps pubsub.PubSub, c clock.Clo
 		s.clock = h.Clock()
 	}
 	s.guard = newLoopbackGuard(s.clock.Now)
+	s.lc = newLCRewriter(s.clock.Now)
 	return s, nil
 }
 
@@ -732,6 +737,10 @@ func (s *Server) handleUpstreamData(ctx context.Context, name string, u *uplink,
 		if !ok {
 			return
 		}
+		// The LC of the call names the upstream talkgroup, so it is rewritten
+		// to the local one: a radio of this hub that decodes it shows the
+		// talkgroup it is actually on.
+		packet = s.lc.rewrite(packet, name, uint(d.Destination), localTG)
 		packet.Dst = localTG
 	}
 	u.stats.noteRx(s.clock.Now(), uint(d.Destination))
@@ -811,13 +820,14 @@ func (s *Server) egressMessage(msg pubsub.Message) {
 }
 
 // sendUpstream sends one rewritten burst to one upstream. The destination
-// talkgroup is replaced with the upstream TG and the repeater field is set
-// to the upstream's repeater ID.
+// talkgroup is replaced with the upstream TG, the LC of a group voice call is
+// rewritten to name the same talkgroup, and the repeater field is set to the
+// upstream's repeater ID.
 func (s *Server) sendUpstream(name string, u *uplink, packet models.Packet, upstreamTG uint) {
 	if !u.up.Load() {
 		return
 	}
-	out := packet
+	out := s.lc.rewrite(packet, name, packet.Dst, upstreamTG)
 	out.Dst = upstreamTG
 	out.Repeater = uint(u.cfg.ID)
 	raw := out.Encode()
